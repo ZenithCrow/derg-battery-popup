@@ -1,6 +1,6 @@
 .{
     .name = .derg_battery_popup,
-    .version = "1.0.0",
+    .version = "0.1.0",
     .fingerprint = 0x20d66d091b68a9ef,
     .minimum_zig_version = "0.15.2",
     .dependencies = .{

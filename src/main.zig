@@ -12,10 +12,11 @@ const derg_c = derg_clock_popup.c;
 const time_buf_size = 8;
 
 const title = "derg battery popup";
-const font_path = build_options.assets_path ++ "/fonts/PressStart-Regular.ttf";
+const font_path = build_options.assets_path ++ "/fonts/PressStart2P-Regular-extended.ttf";
 const derg_frame_path = build_options.assets_path ++ "/derg-frames/";
 
-const font_size: f32 = 120;
+const icon_size: f32 = 120;
+const font_size: f32 = 56;
 
 const bg_color: c.SDL_Color = .{
     .r = 0x22,
@@ -45,10 +46,15 @@ const neg_left_offset_rel: f32 = 0;
 const neg_bottom_offset_rel: f32 = @as(f32, 1) / 8.0;
 const neg_right_offset_rel: f32 = @as(f32, 1) / 8.0;
 
-const neg_top_offset: f32 = font_size * neg_top_offset_rel;
-const neg_left_offset: f32 = font_size * neg_left_offset_rel;
-const neg_bottom_offset: f32 = font_size * neg_bottom_offset_rel;
-const neg_right_offset: f32 = font_size * neg_right_offset_rel;
+const neg_top_offset_icon: f32 = icon_size * neg_top_offset_rel;
+const neg_left_offset_icon: f32 = icon_size * neg_left_offset_rel;
+const neg_bottom_offset_icon: f32 = icon_size * 0;
+const neg_right_offset_icon: f32 = icon_size * neg_right_offset_rel;
+
+const neg_top_offset_text: f32 = font_size * neg_top_offset_rel;
+const neg_left_offset_text: f32 = font_size * neg_left_offset_rel;
+const neg_bottom_offset_text: f32 = font_size * neg_bottom_offset_rel;
+const neg_right_offset_text: f32 = font_size * neg_right_offset_rel;
 
 const derg_floor_y_offset = 41;
 const derg_upper_clip_offset = 5;
@@ -77,27 +83,113 @@ pub fn main() !void {
     }
     defer c.TTF_Quit();
 
-    const cur_time = derg_c.time(null);
-    const tm = derg_c.localtime(&cur_time);
-    var time_buf: [time_buf_size]u8 = undefined;
+    var secs: c_int = undefined;
+    var perc: c_int = undefined;
+    const power_state = c.SDL_GetPowerInfo(&secs, &perc);
+    if (power_state == c.SDL_POWERSTATE_ERROR) {
+        std.log.err("failed to get power state: {s},", .{c.SDL_GetError()});
+        return error.GetPowerStateFailed;
+    }
 
-    const w_len = derg_c.strftime(&time_buf[0], time_buf_size, "%H:%M", tm);
-    const time_str = time_buf[0..w_len];
+    var bat_icon_buf: [3]u8 = undefined;
+    var bat_icon_w = std.Io.Writer.fixed(&bat_icon_buf);
+    var display_bat_info = false;
 
-    const font = c.TTF_OpenFont(font_path, font_size);
-    if (font == null) {
+    switch (power_state) {
+        c.SDL_POWERSTATE_CHARGED => bat_icon_w.writeAll(&.{ 0x5a, 0x46, 0x4a }) catch unreachable,
+        c.SDL_POWERSTATE_CHARGING => {
+            bat_icon_w.writeByte(0x5a) catch unreachable;
+            display_bat_info = true;
+        },
+        c.SDL_POWERSTATE_NO_BATTERY => bat_icon_w.writeByte(0x5a) catch unreachable,
+        c.SDL_POWERSTATE_ON_BATTERY => display_bat_info = true,
+        c.SDL_POWERSTATE_UNKNOWN => {
+            bat_icon_w.writeByte('-') catch unreachable;
+            display_bat_info = true;
+        },
+        else => unreachable,
+    }
+
+    var bat_perc_buf: [5]u8 = undefined;
+    var bat_perc_w = std.Io.Writer.fixed(&bat_perc_buf);
+
+    var bat_min_buf: [10]u8 = undefined;
+    var bat_min_w = std.Io.Writer.fixed(&bat_min_buf);
+
+    if (display_bat_info) {
+        if (perc == -1) {
+            bat_perc_w.writeAll("?%") catch unreachable;
+        } else {
+            const num_segs = 8;
+            const segment: u8 = @truncate(@as(u32, @bitCast(perc)) * num_segs / 100);
+
+            bat_icon_w.writeByte(0x41 + if (segment > 5) 5 else segment) catch unreachable;
+            bat_icon_w.writeByte(0x47 + if (segment < 5) 0 else segment - 5) catch unreachable;
+            bat_perc_w.print("{d} %", .{perc}) catch unreachable;
+        }
+
+        if (secs == -1) {
+            bat_min_w.writeAll("- min") catch unreachable;
+        } else {
+            bat_min_w.print("{d} min", .{@as(u32, @bitCast(secs)) / 60}) catch unreachable;
+        }
+    }
+
+    const bat_icon_str: []const u8 = bat_icon_w.buffered();
+    var bat_perc_str: []const u8 = bat_perc_w.buffered();
+    var bat_min_str: []const u8 = bat_min_w.buffered();
+
+    if (bat_perc_str.len == 0)
+        bat_perc_str = " ";
+
+    if (bat_min_str.len == 0)
+        bat_min_str = " ";
+
+    std.log.info("state: {d}; secs: {d}; perc: {d}", .{ power_state, secs, perc });
+
+    const icon_font = c.TTF_OpenFont(font_path, icon_size);
+    if (icon_font == null) {
+        std.log.err("failed to load icon font: {s}", .{c.SDL_GetError()});
+        return error.FontLoadFailed;
+    }
+    defer c.TTF_CloseFont(icon_font);
+
+    const bat_icon_surf = c.TTF_RenderText_Blended(
+        icon_font,
+        bat_icon_str.ptr,
+        bat_icon_str.len,
+        fg_color,
+    );
+    if (bat_icon_surf == null) {
+        std.log.err("failed to render battery icons: {s}", .{c.SDL_GetError()});
+        return error.TextRenderFailed;
+    }
+
+    const text_font = c.TTF_OpenFont(font_path, font_size);
+    if (icon_font == null) {
         std.log.err("failed to load font: {s}", .{c.SDL_GetError()});
         return error.FontLoadFailed;
     }
-    defer c.TTF_CloseFont(font);
+    defer c.TTF_CloseFont(text_font);
 
-    var text_surf = c.TTF_RenderText_Blended(
-        font,
-        time_str.ptr,
-        time_str.len,
+    const bat_perc_surf = c.TTF_RenderText_Blended(
+        text_font,
+        bat_perc_str.ptr,
+        bat_perc_str.len,
         fg_color,
     );
-    if (text_surf == null) {
+    if (bat_perc_surf == null) {
+        std.log.err("failed to render text: {s}", .{c.SDL_GetError()});
+        return error.TextRenderFailed;
+    }
+
+    const bat_min_surf = c.TTF_RenderText_Blended(
+        text_font,
+        bat_min_str.ptr,
+        bat_min_str.len,
+        fg_color,
+    );
+    if (bat_min_surf == null) {
         std.log.err("failed to render text: {s}", .{c.SDL_GetError()});
         return error.TextRenderFailed;
     }
@@ -115,11 +207,17 @@ pub fn main() !void {
         return error.DisplayModeGetFailed;
     }
 
-    const win_w = text_surf.*.w + 2 * text_padding - @as(c_int, @intFromFloat(neg_left_offset + neg_right_offset));
-    const floating_win_h = text_surf.*.h + 2 * text_padding - @as(c_int, @intFromFloat(neg_top_offset + neg_bottom_offset));
+    const r_text_w = @max(bat_perc_surf.*.w, bat_min_surf.*.w);
+    var win_w = bat_icon_surf.*.w + 2 * text_padding - @as(c_int, @intFromFloat(neg_left_offset_icon + neg_right_offset_icon));
+    if (display_bat_info)
+        win_w += r_text_w + text_padding;
+
+    const floating_win_h = bat_icon_surf.*.h + 2 * text_padding - @as(c_int, @intFromFloat(neg_top_offset_icon + neg_bottom_offset_icon));
     const win_h = floating_win_h + window_anim_y_offset + window_y_offset;
 
-    c.SDL_DestroySurface(text_surf);
+    c.SDL_DestroySurface(bat_icon_surf);
+    c.SDL_DestroySurface(bat_perc_surf);
+    c.SDL_DestroySurface(bat_min_surf);
 
     if (!c.SDL_CreateWindowAndRenderer(
         title,
@@ -235,45 +333,64 @@ pub fn main() !void {
                 .a = @intFromFloat(window_frame_dir * fg_color.a),
             };
 
-            text_surf = c.TTF_RenderText_Blended(
-                font,
-                time_str.ptr,
-                time_str.len,
-                fg_color_frame,
-            );
-            if (text_surf == null) {
-                std.log.err("failed to render text: {s}", .{c.SDL_GetError()});
-                return error.TextRenderFailed;
-            }
+            const bat_icon_tex = try transTexFromText(bat_icon_str, icon_font, fg_color_frame, rndr);
+            defer c.SDL_DestroyTexture(bat_icon_tex);
 
-            const details = c.SDL_GetPixelFormatDetails(text_surf.*.format);
-            const key = c.SDL_MapRGBA(details, null, 0, 0, 0, 0);
-            _ = c.SDL_SetSurfaceColorKey(text_surf, true, key);
-
-            const text_tex = c.SDL_CreateTextureFromSurface(rndr, text_surf);
-            if (text_tex == null) {
-                std.log.err("failed to create texture from surface: {s}", .{c.SDL_GetError()});
-                return error.TextureCreateFailed;
-            }
-            defer c.SDL_DestroyTexture(text_tex);
-            c.SDL_DestroySurface(text_surf);
-
-            const src_rect: c.SDL_FRect = .{
-                .x = neg_left_offset,
-                .y = neg_top_offset,
-                .w = @as(f32, @floatFromInt(text_tex.*.w)) - (neg_left_offset + neg_right_offset),
-                .h = @as(f32, @floatFromInt(text_tex.*.h)) - (neg_top_offset + neg_bottom_offset),
+            const bat_icon_src_rect: c.SDL_FRect = .{
+                .x = neg_left_offset_icon,
+                .y = neg_top_offset_icon,
+                .w = @as(f32, @floatFromInt(bat_icon_tex.*.w)) - (neg_left_offset_icon + neg_right_offset_icon),
+                .h = @as(f32, @floatFromInt(bat_icon_tex.*.h)) - (neg_top_offset_icon + neg_bottom_offset_icon),
             };
 
-            const dst_rect: c.SDL_FRect = .{
+            const bat_icon_dst_rect: c.SDL_FRect = .{
                 .x = text_padding,
                 .y = @as(f32, @floatFromInt(window_y_frame)) + text_padding,
-                .w = src_rect.w,
-                .h = src_rect.h,
+                .w = bat_icon_src_rect.w,
+                .h = bat_icon_src_rect.h,
             };
-            _ = dst_rect;
 
-            // _ = c.SDL_RenderTexture(rndr, text_tex, &src_rect, &dst_rect);
+            _ = c.SDL_RenderTexture(rndr, bat_icon_tex, &bat_icon_src_rect, &bat_icon_dst_rect);
+
+            if (display_bat_info) {
+                const bat_perc_tex = try transTexFromText(bat_perc_str, text_font, fg_color_frame, rndr);
+                defer c.SDL_DestroyTexture(bat_perc_tex);
+
+                const bat_perc_src_rect: c.SDL_FRect = .{
+                    .x = neg_left_offset_text,
+                    .y = neg_top_offset_text,
+                    .w = @as(f32, @floatFromInt(bat_perc_tex.*.w)) - (neg_left_offset_text + neg_right_offset_text),
+                    .h = @as(f32, @floatFromInt(bat_perc_tex.*.h)) - (neg_top_offset_text + neg_bottom_offset_text),
+                };
+
+                const bat_perc_dst_rect: c.SDL_FRect = .{
+                    .x = bat_icon_dst_rect.x + bat_icon_dst_rect.w + text_padding,
+                    .y = bat_icon_dst_rect.y - font_size / 8,
+                    .w = bat_perc_src_rect.w,
+                    .h = bat_perc_src_rect.h,
+                };
+
+                _ = c.SDL_RenderTexture(rndr, bat_perc_tex, &bat_perc_src_rect, &bat_perc_dst_rect);
+
+                const bat_min_tex = try transTexFromText(bat_min_str, text_font, fg_color_frame, rndr);
+                defer c.SDL_DestroyTexture(bat_min_tex);
+
+                const bat_min_src_rect: c.SDL_FRect = .{
+                    .x = neg_left_offset_text,
+                    .y = neg_top_offset_text,
+                    .w = @as(f32, @floatFromInt(bat_min_tex.*.w)) - (neg_left_offset_text + neg_right_offset_text),
+                    .h = @as(f32, @floatFromInt(bat_min_tex.*.h)) - (neg_top_offset_text + neg_bottom_offset_text),
+                };
+
+                const bat_min_dst_rect: c.SDL_FRect = .{
+                    .x = bat_perc_dst_rect.x,
+                    .y = bat_icon_dst_rect.y + bat_icon_dst_rect.h - bat_min_src_rect.h + font_size / 8,
+                    .w = bat_min_src_rect.w,
+                    .h = bat_min_src_rect.h,
+                };
+
+                _ = c.SDL_RenderTexture(rndr, bat_min_tex, &bat_min_src_rect, &bat_min_dst_rect);
+            }
 
             raster.renderFillOuterQCircle(rndr, .{ .x = win_w - border_radius - 1, .y = window_y_frame + border_radius - 1 }, border_radius, 1, trans_color);
             raster.renderFillOuterQCircle(rndr, .{ .x = border_radius, .y = window_y_frame + border_radius - 1 }, border_radius, 2, trans_color);
@@ -296,4 +413,30 @@ pub fn main() !void {
             _ = c.SDL_RenderPresent(rndr);
         }
     }
+}
+
+fn transTexFromText(text: []const u8, font: ?*c.TTF_Font, color: c.SDL_Color, r: ?*c.SDL_Renderer) !*c.SDL_Texture {
+    const surf = c.TTF_RenderText_Blended(
+        font,
+        text.ptr,
+        text.len,
+        color,
+    );
+    if (surf == null) {
+        std.log.err("failed to render battery icons: {s}", .{c.SDL_GetError()});
+        return error.TextRenderFailed;
+    }
+    defer c.SDL_DestroySurface(surf);
+
+    const details = c.SDL_GetPixelFormatDetails(surf.*.format);
+    const key = c.SDL_MapRGBA(details, null, 0, 0, 0, 0);
+    _ = c.SDL_SetSurfaceColorKey(surf, true, key);
+
+    const bat_icon_tex = c.SDL_CreateTextureFromSurface(r, surf);
+    if (bat_icon_tex == null) {
+        std.log.err("failed to create texture from surface: {s}", .{c.SDL_GetError()});
+        return error.TextureCreateFailed;
+    }
+
+    return bat_icon_tex;
 }

@@ -1,4 +1,4 @@
-# Derg-clock-popup
+# Derg-battery-popup
 
 This is little variance of my other project [derg-clock-popup](https://github.com/ZenithCrow/derg-clock-popup). The former was designed to tell the time, this time, I redesigned it to show your battery status. With a sleeping derg of course.
 

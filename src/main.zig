@@ -145,8 +145,6 @@ pub fn main() !void {
     if (bat_min_str.len == 0)
         bat_min_str = " ";
 
-    std.log.info("state: {d}; secs: {d}; perc: {d}", .{ power_state, secs, perc });
-
     const icon_font = c.TTF_OpenFont(font_path, icon_size);
     if (icon_font == null) {
         std.log.err("failed to load icon font: {s}", .{c.SDL_GetError()});
